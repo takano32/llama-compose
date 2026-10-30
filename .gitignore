@@ -1,0 +1,5 @@
+# 実値と鍵は .env にだけ置く（雛形は .env.example）
+.env
+# 手元で落としたモデルを誤って置いたとき用（モデルは名前付きボリューム llama_models に入れる）
+*.gguf
+*.gguf.part
