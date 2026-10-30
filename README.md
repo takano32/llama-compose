@@ -4,7 +4,7 @@
 実装は [llama.cpp](https://github.com/ggml-org/llama.cpp) 公式のサーバーイメージ（`ghcr.io/ggml-org/llama.cpp:server-b12004`、arm64 あり）だが、
 **名前には実装名を出さない**（下の「名前の付け方」）。将来ほかの実装に替えても、使う側（hindsight-docker、honcho-docker）は何も変えずに済むようにするため。
 
-> **下書き（2026-10-30）。横に立てて ollama と比べたところまで（下の「2026-10-30 に横に立てて測ったこと」）。使う側はまだ向け替えていない。**いま使う側に bge-m3 を出しているのは [ollama-docker](https://github.com/takano32/ollama-docker) の ollama。
+> **下書き（2026-10-30）。横に立てて ollama と比べ、長さの上限を 8192 に上げたところまで。使う側はまだ向け替えていない。**いま使う側に bge-m3 を出しているのは [ollama-docker](https://github.com/takano32/ollama-docker) の ollama。
 > 切り替えの手順は下の「ollama からの切り替え（まだやっていない）」。
 
 | 項目 | 値 |
@@ -17,8 +17,8 @@
 | プロセス名 | `bge-m3-embed`（実行ファイルへの symlink の名前。`ps` と `/proc/<pid>/comm` に出る） |
 | 重み | 自前のボリューム `llama_models` の `bge-m3-f16.gguf`（sha256 `daec91ff…3062c`＝ollama の `bge-m3:latest` の blob と同じ） |
 | イメージ | `.env` の `LLAMA_IMAGE`（既定 `ghcr.io/ggml-org/llama.cpp:server-b12004`、build 12004、commit 3c809f443） |
-| 引数 | `--embedding -c 4096 -np 1 -b 2048 -ub 2048 --flash-attn auto --no-webui --offline` |
-| メモリ上限 | `2g`（`LLAMA_EMBED_MEM_LIMIT`）。2026-10-30 の実測で cgroup の peak 1.17GiB（うち重みの mmap のページキャッシュが大半）、anon の最大 134MiB で、足りている |
+| 引数 | `--embedding -c 8192 -np 1 -b 8192 -ub 8192 --flash-attn auto --no-webui --offline`（2026-10-30 に 4096／2048／2048 から上げた。下の「長さの上限」） |
+| メモリ上限 | `2g`（`LLAMA_EMBED_MEM_LIMIT`）。上限 8192 にしたあとの実測で、8192 トークンを通したときの cgroup の peak 1.62GiB、anon の最大 584MiB、OOM 0 で、足りている |
 
 ## 使い方
 
@@ -210,4 +210,33 @@ ollama（ollama-docker、`ollama/ollama:0.40.5`）を動かしたまま、`docke
 - 旧（ollama）は 2048 トークンに切り詰めて返す（2103 トークンの文で `prompt_tokens: 2048`）。ollama のログでは、子の llama-server に 2103 トークンで投げて断られたあと、2048 に切って投げ直している。ollama の API の `truncate` は既定で true（入力の末尾を切る）。
 - 新は HTTP 500 `input (2103 tokens) is too large to process. increase the physical batch size (current batch size: 2048)` を返す。llama-server は埋め込みの入力を切り詰めない。
 - つまり、2048 トークンを超える入力を送る使い方があると、切り替えた途端にそこだけ失敗する。2026-10-30 08:30〜09:05 の ollama のログでは、Hindsight と Honcho から 2048 トークンを超える入力は来ていなかった（超えたのはこの検証で送った3本だけ）。ただし長い文書を取り込めば来うる。
-- 手立ての候補（まだ選んでいない）：`-b`/`-ub` を 4096 に上げる（4096 までは通るが、2049〜4096 トークンでは ollama の「2048 で切った」ベクトルと値が変わり、4096 超はやはり 500）、使う側で切ってから送る、前段に切り詰める小さな中継を置く。
+- 手立ての候補：`-b`/`-ub` を上げる、使う側で切ってから送る、前段に切り詰める小さな中継を置く。**2026-10-30 に1つ目を選び、bge-m3 の最大入力 8192 まで上げた**（takano32「それで」）。下の「長さの上限を 8192 に上げた」。
+
+## 長さの上限を 8192 に上げた（2026-10-30）
+
+bge-m3 の最大入力は 8192 トークン（[BAAI/bge-m3 のモデルカード](https://huggingface.co/BAAI/bge-m3)の「up to 8192 tokens」、
+重みの GGUF のメタデータ `bert.context_length = 8192` をこの箱で読んで確かめた）。llama-server は埋め込みの入力を切り詰めず、1回で処理できる長さ（`-ub`）を超えると
+HTTP 500 を返すので、`-c`／`-b`／`-ub` を揃えて 8192 にした。
+
+**長文**（`/tokenize` で長さを合わせた文を1本ずつ。ollama を動かしたまま、ほかの負荷もある箱で測った）
+
+| トークン数 | 結果 | 所要時間 | anon の最大 | cgroup の peak |
+|---|---|---|---|---|
+| 2048 | 200、`prompt_tokens` 2048 | 100.5 秒 | 251MiB | 1.35GiB |
+| 2049 | 200、2049（前は 500） | 62.9 秒 | 263MiB | 1.36GiB |
+| 4096 | 200、4096 | 197.8 秒 | 377MiB | 1.47GiB |
+| 6000 | 200、6000 | 339.1 秒 | 455MiB | 1.50GiB |
+| 8192 | 200、8192 | 869.6 秒 | 584MiB | 1.62GiB |
+| 8193 | HTTP 500 `input (8193 tokens) is too large to process. increase the physical batch size (current batch size: 8192)` | 0.0 秒 | | |
+| 10000 | HTTP 500（同じ文言） | 0.0 秒 | | |
+
+`memory.events` は `oom 0`、`oom_kill 0`、`max 0`。`mem_limit: 2g` で足りる。計算用の領域（compute buffer）は `-ub 2048` の 88MiB から `-ub 8192` で 448MiB に増えた。
+
+**2048 以下の一致**：上げたあとに `scripts/compare-embeddings.py` を流し直し、15文とも旧（ollama）とコサイン 1.000000（要素の差の最大 1.8e-07）、
+異なる文どうし105組の分布も同じ（Pearson、Spearman 1.00000000、差の最大 5.4e-09）、バッチ16件も 1.000000。上限を上げても 2048 以下の値は変わらない。
+
+注意（未対処）：
+- `-np 1` なので、長い入力を処理している間（8192 トークンで十数分）はほかの要求が待たされる。Hindsight の引き出し（recall）も止まる。
+- 使う側のタイムアウトのほうが先に来うる。Hindsight の OpenAI 互換の埋め込みはタイムアウト 60 秒（コンテナ内の `hindsight_api/engine/embeddings.py`）。
+  Honcho は自分で 8192 トークン（`EMBEDDING.MAX_INPUT_TOKENS`、tiktoken で数える）に切ってから送るが、bge-m3 のトークナイザーでは数が違うので、8192 を超えて 500 になることがありうる（確かめていない）。
+
