@@ -4,7 +4,7 @@
 実装は [llama.cpp](https://github.com/ggml-org/llama.cpp) 公式のサーバーイメージ（`ghcr.io/ggml-org/llama.cpp:server-b12004`、arm64 あり）だが、
 **名前には実装名を出さない**（下の「名前の付け方」）。将来ほかの実装に替えても、使う側（hindsight-docker、honcho-docker）は何も変えずに済むようにするため。
 
-> **下書き（2026-10-30）。まだ起動していない。**いま bge-m3 を出しているのは [ollama-docker](https://github.com/takano32/ollama-docker) の ollama。
+> **下書き（2026-10-30）。横に立てて ollama と比べたところまで（下の「2026-10-30 に横に立てて測ったこと」）。使う側はまだ向け替えていない。**いま使う側に bge-m3 を出しているのは [ollama-docker](https://github.com/takano32/ollama-docker) の ollama。
 > 切り替えの手順は下の「ollama からの切り替え（まだやっていない）」。
 
 | 項目 | 値 |
@@ -18,7 +18,7 @@
 | 重み | 自前のボリューム `llama_models` の `bge-m3-f16.gguf`（sha256 `daec91ff…3062c`＝ollama の `bge-m3:latest` の blob と同じ） |
 | イメージ | `.env` の `LLAMA_IMAGE`（既定 `ghcr.io/ggml-org/llama.cpp:server-b12004`、build 12004、commit 3c809f443） |
 | 引数 | `--embedding -c 4096 -np 1 -b 2048 -ub 2048 --flash-attn auto --no-webui --offline` |
-| メモリ上限 | `2g`（`LLAMA_EMBED_MEM_LIMIT`） |
+| メモリ上限 | `2g`（`LLAMA_EMBED_MEM_LIMIT`）。2026-10-30 の実測で cgroup の peak 1.17GiB（うち重みの mmap のページキャッシュが大半）、anon の最大 134MiB で、足りている |
 
 ## 使い方
 
@@ -33,7 +33,7 @@ docker compose down                # -v を付けなければ重み（llama_mode
 ```
 
 `fetch` は重みを落として確かめるだけの一回きりのサービス（`restart: "no"`）。`embed` は `fetch` が成功して終わるのを待ってから上がる。
-`up` のたびに 1.16GB の sha256 を取り直す（重みが壊れていれば落とし直す。この箱で何秒かかるかはまだ測っていない）。
+`up` のたびに 1.16GB の sha256 を取り直す（重みが壊れていれば落とし直す）。2026-10-30 にこの箱で `docker compose run --rm --no-deps fetch` を測ったら、重みがあるときは5.5秒で "ok" を出して終わった。
 
 ## 名前の付け方
 
@@ -184,3 +184,40 @@ cd ~/opt/llama-docker && docker compose stop     # 重み（llama_models）は�
 ```
 
 ollama と llama-embed はポートもホスト名も違うので、戻す途中で両方が動いていても衝突しない。
+
+## 2026-10-30 に横に立てて測ったこと
+
+ollama（ollama-docker、`ollama/ollama:0.40.5`）を動かしたまま、`docker compose up -d` で横に立てて測った。使う側（hindsight-docker、honcho-docker）には触っていない。
+
+**起動**
+
+- 初回の `up` は 209 秒。うち `fetch` の取得が 3分15秒（1104MiB、平均 5.6MiB/s）。落としたあとの `sha256sum -c` は `/models/bge-m3-f16.gguf.part: OK`。network `llama`、ボリューム `llama_models` ができた。
+- `embed` はプロセス起動から 17.4 秒で `model loaded`。healthcheck は `healthy`。
+- `ps` と `/proc/<pid>/comm` は `bge-m3-embed`（`/app/bge-m3-embed --model /models/bge-m3-f16.gguf --alias bge-m3 ...`）。
+- 2回目以降の `fetch`（重みがある）は 5.5 秒で `ok: /models/bge-m3-f16.gguf`。
+
+**メモリ**（cgroup の値。長文とバッチ16件を流した間を 0.5 秒おきに取った）
+
+| | 値 |
+|---|---|
+| 待機中の `docker stats` | 約 720〜745MiB / 2GiB |
+| cgroup の `memory.peak` | 1.17GiB（1251958784 バイト） |
+| anon（`memory.stat` の anon）の最大 | 134MiB（140124160 バイト）。`RssAnon` の最大 118MiB |
+| `memory.events` | `oom 0`、`oom_kill 0`、`max 0` |
+
+大半は重み 1.1GB の mmap のページキャッシュ（file）で、締め付けられれば落とせる側。`mem_limit: 2g` で足りている。
+
+**ベクトル**（比べるスクリプトは `scripts/compare-embeddings.py`）
+
+2048 トークン以下の15文（日本語、英語、1文字、日英混ぜた約2000トークンの長文3本）で、旧（127.0.0.1:11434）と新（127.0.0.1:8081）は次のとおり一致した。
+
+- 同じ文どうしのコサインは15本とも 1.000000、要素ごとの差の最大 1.8e-07。次元は 1024/1024、ノルムは両方 1.000000（正規化済み）。プロンプトのトークン数も15本とも同じ。
+- 異なる文どうし105組のコサインの分布は旧新で同じ（min 0.161573、中央値 0.390651、max 0.929570、平均 0.408412）。差の最大 5.4e-09、Pearson と Spearman は 1.00000000。2026-10-16 の llama-cpp-docker で出た「一律 0.1 高い」ずれは出ていない。
+- バッチ（`input` に16件）は16件返り、旧バッチと新バッチ、バッチと1本ずつのどの組でもコサイン 1.000000。
+
+**違いが1つある：2048 トークンを超える入力**
+
+- 旧（ollama）は 2048 トークンに切り詰めて返す（2103 トークンの文で `prompt_tokens: 2048`）。ollama のログでは、子の llama-server に 2103 トークンで投げて断られたあと、2048 に切って投げ直している。ollama の API の `truncate` は既定で true（入力の末尾を切る）。
+- 新は HTTP 500 `input (2103 tokens) is too large to process. increase the physical batch size (current batch size: 2048)` を返す。llama-server は埋め込みの入力を切り詰めない。
+- つまり、2048 トークンを超える入力を送る使い方があると、切り替えた途端にそこだけ失敗する。2026-10-30 08:30〜09:05 の ollama のログでは、Hindsight と Honcho から 2048 トークンを超える入力は来ていなかった（超えたのはこの検証で送った3本だけ）。ただし長い文書を取り込めば来うる。
+- 手立ての候補（まだ選んでいない）：`-b`/`-ub` を 4096 に上げる（4096 までは通るが、2049〜4096 トークンでは ollama の「2048 で切った」ベクトルと値が変わり、4096 超はやはり 500）、使う側で切ってから送る、前段に切り詰める小さな中継を置く。
