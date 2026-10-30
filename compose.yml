@@ -1,0 +1,98 @@
+# 箱に1台の共有の埋め込みサーバー（いまは bge-m3、1024次元、OpenAI 互換の /v1/embeddings）。
+# 名前（プロジェクト・network・サービス・コンテナ・ボリューム・使う側が見るホスト名）には実装名を出さない。
+# 中身の実装（いまは llama.cpp 公式のサーバーイメージ）を替えても、使う側は何も変えずに済むようにするため。名前の付け方は README。
+#
+# ほかの compose プロジェクトは external network `llama` に参加して、ホスト名 `llama-embed` の 8080 番に繋ぐ
+# （http://llama-embed:8080/v1）。ホスト側からは 127.0.0.1 だけ（外には開けない）。
+# 重みは自前のボリューム llama_models に置く（ollama のボリュームには依存しない）。初回の up で fetch が落として sha256 を確かめる。
+name: llama
+
+services:
+  # 重みを落として確かめるだけの一回きりのサービス。ファイルがあって sha256 が合えば何もしないで終わる。
+  # 落とし先は Hugging Face のリポをコミットで固定した URL。この sha256 は ollama の bge-m3:latest の重み（blob）と同じ値（README）。
+  fetch:
+    image: ${LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-b12004}   # curl と sha256sum が入っているので同じイメージを使う（別のイメージを落とさない）
+    platform: linux/arm64
+    restart: "no"
+    environment:
+      MODEL_URL: ${LLAMA_EMBED_MODEL_URL:-https://huggingface.co/gpustack/bge-m3-GGUF/resolve/2d48f1737679ad900d5c26c5aad5410e9c70fdca/bge-m3-FP16.gguf}
+      MODEL_SHA256: ${LLAMA_EMBED_MODEL_SHA256:-daec91ffb5dd0c27411bd71f29932917c49cf529a641d0168496c3a501e3062c}
+      MODEL_FILE: ${LLAMA_EMBED_MODEL_FILE:-bge-m3-f16.gguf}
+    volumes:
+      - models:/models
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        f="/models/$$MODEL_FILE"
+        if [ -f "$$f" ] && echo "$$MODEL_SHA256  $$f" | sha256sum -c --status; then
+          echo "ok: $$f"; exit 0
+        fi
+        echo "fetch: $$MODEL_URL"
+        curl -fL --retry 3 -o "$$f.part" "$$MODEL_URL"
+        echo "$$MODEL_SHA256  $$f.part" | sha256sum -c
+        mv "$$f.part" "$$f"
+    mem_limit: 256m
+
+  # 埋め込み。実行ファイルに用途の名前の symlink を張ってそれで起動するので、ps と /proc/<pid>/comm にはその名前（既定 bge-m3-embed）が出る。
+  embed:
+    image: ${LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-b12004}   # arm64 あり。2026-10-30 の版（build 12004、commit 3c809f443）
+    platform: linux/arm64
+    container_name: llama-embed
+    restart: unless-stopped
+    depends_on:
+      fetch:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${LLAMA_EMBED_PORT:-8081}:8080"   # ホストからの試験用。ollama（11434）と同時に立てても取り合わない
+    networks:
+      default:
+        aliases: [llama-embed]   # 使う側（hindsight-docker、honcho-docker）が見るホスト名。container_name と同じだが、明示しておく
+    environment:
+      PROC_NAME: ${LLAMA_EMBED_PROC_NAME:-bge-m3-embed}
+    volumes:
+      - models:/models:ro
+    entrypoint: ["/bin/sh", "-c", "ln -sf /app/llama-server \"/app/$$PROC_NAME\" && exec \"/app/$$PROC_NAME\" \"$$@\"", "--"]
+    # 引数は ollama 0.40.5 が bge-m3 に立てていた子プロセスの起動に合わせた（ollama-docker の a040974 で同じ10文のコサイン 1.000000 を確かめた形）
+    # --alias bge-m3: 応答の model 欄と /v1/models の名前。使う側が送る model=bge-m3 はそのまま通る
+    command:
+      - --model
+      - /models/${LLAMA_EMBED_MODEL_FILE:-bge-m3-f16.gguf}
+      - --alias
+      - bge-m3
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --no-webui
+      - --offline
+      - --embedding
+      - -c
+      - "4096"
+      - -np
+      - "1"
+      - -b
+      - "2048"
+      - -ub
+      - "2048"
+      - --flash-attn
+      - auto
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    # 箱のほかのサービスを守る安全弁。a040974 のときの待機は RssAnon 139MiB（重み 1.1GB は mmap のページキャッシュ）
+    mem_limit: ${LLAMA_EMBED_MEM_LIMIT:-2g}
+
+  # 将来、小型 LLM や MCP の橋渡しを足すときは、ここに `llm`（container_name llama-llm）、`mcp`（llama-mcp）として並べる（README）。
+
+networks:
+  default:
+    # 固定名。ほかのプロジェクトから `external: true` で参照する
+    name: llama
+
+volumes:
+  models:   # 実体は llama_models。down に -v を付けなければ残る
