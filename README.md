@@ -14,7 +14,7 @@
 | 使う側から見る口 | external network `llama` 上の `http://llama-embed:8080/v1`（`/v1/embeddings`） |
 | ホストからの口 | `127.0.0.1:8081`（`.env` の `LLAMA_EMBED_PORT`。試験用。外には開けない） |
 | model 欄 | `--alias bge-m3`。使う側は今と同じ `bge-m3` を送ればよい |
-| プロセス名 | `bge-m3-embed`（実行ファイルへの symlink の名前。`ps` と `/proc/<pid>/comm` に出る） |
+| プロセス名 | `bge-m3-embed`（実行ファイルへの symlink の名前。`ps` と `/proc/<pid>/comm` に出る）。親の `sh` も残る（止めるとき SIGTERM を2回送るため。下の「止めるとき」） |
 | 重み | 自前のボリューム `llama_models` の `bge-m3-f16.gguf`（sha256 `daec91ff…3062c`＝ollama の `bge-m3:latest` の blob と同じ） |
 | イメージ | `.env` の `LLAMA_IMAGE`（既定 `ghcr.io/ggml-org/llama.cpp:server-b12004`、build 12004、commit 3c809f443） |
 | 引数 | `--embedding -c 8192 -np 1 -b 8192 -ub 8192 --flash-attn auto --no-webui --offline`（2026-10-30 に 4096／2048／2048 から上げた。下の「長さの上限」） |
@@ -280,3 +280,17 @@ ollama 側の同じ文の時間も 7.9 秒から 14.7 秒まで揺れた。**こ
 - まだ試していない：いまの引数そのまま（A）を同じ時間帯に、`-t 1`、`--flash-attn off`、OpenMP なしの版（自分でビルドするか、ollama と同じ llama.cpp の版のイメージ）。
 - 箱が混んでいて、ollama 側の時間も同じ文で倍近く揺れた。比も揺れるので、**落ち着いた時間帯に、ほかの負荷が無いのを確かめてから測り直す**。遅いままなら切り替えない。
 
+## 止めるとき（終了コード 137 だった件）
+
+長い入力を処理している最中に `docker compose stop` すると、猶予の 10 秒を過ぎて SIGKILL（終了コード 137）になっていた。
+llama-server は1回目の SIGTERM では「いまの計算が終わったら止まる」だけで、1回の計算（`-ub` ぶんの埋め込み）は途中で抜けられない。
+2回目の SIGTERM（または SIGINT）を受けると `Received second interrupt, terminating immediately.` で即座に `exit(1)` する（`tools/server/server.cpp` の `signal_handler`）。
+
+そこで entrypoint を exec にせず、sh を PID 1 に残して、SIGTERM を受けたら子に1秒あけて2回送るようにした（a674902）。
+
+| | 前（exec） | 後（sh が2回送る） |
+|---|---|---|
+| 待機中の stop | 1.3 秒、終了コード 0 | 1.4 秒、0 |
+| 処理中の stop | 11.3 秒、137 | 1.6 秒、1 |
+
+埋め込みサーバーは状態を持たないので、途中で止めても失うものは無い（処理中だった要求は使う側でエラーになる）。
