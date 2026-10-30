@@ -53,7 +53,19 @@ services:
       PROC_NAME: ${LLAMA_EMBED_PROC_NAME:-bge-m3-embed}
     volumes:
       - models:/models:ro
-    entrypoint: ["/bin/sh", "-c", "ln -sf /app/llama-server \"/app/$$PROC_NAME\" && exec \"/app/$$PROC_NAME\" \"$$@\"", "--"]
+    # 止めるときは SIGTERM を2回送る。llama-server は1回目で「いまの処理が終わったら止まる」だけで、長い入力の埋め込み（1回の計算が数十秒〜十数分）の
+    # 最中だと docker stop の猶予 10 秒を過ぎて SIGKILL（終了コード 137）になる。2回目を受けると即座に exit(1) する（server.cpp の signal_handler）。
+    # 2026-10-30 の実測：処理中の stop が 11.3 秒・137 → この形で 1.4 秒・1。待機中は 1.4 秒・0。状態を持たないので途中で止めて失うものは無い。
+    # そのため exec せず sh を PID 1 に残す（ps には sh と bge-m3-embed の2つが出る）。
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        ln -sf /app/llama-server "/app/$$PROC_NAME"
+        "/app/$$PROC_NAME" "$$@" & p=$$!
+        trap 'kill -TERM $$p 2>/dev/null; sleep 1; kill -TERM $$p 2>/dev/null' TERM INT
+        wait $$p; wait $$p; exit $$?
+      - --
     # 引数は ollama 0.40.5 が bge-m3 に立てていた子プロセスの起動に合わせた（ollama-docker の a040974 で同じ10文のコサイン 1.000000 を確かめた形）
     # --alias bge-m3: 応答の model 欄と /v1/models の名前。使う側が送る model=bge-m3 はそのまま通る
     command:
