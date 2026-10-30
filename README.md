@@ -4,7 +4,7 @@
 実装は [llama.cpp](https://github.com/ggml-org/llama.cpp) 公式のサーバーイメージ（`ghcr.io/ggml-org/llama.cpp:server-b12004`、arm64 あり）だが、
 **名前には実装名を出さない**（下の「名前の付け方」）。将来ほかの実装に替えても、使う側（hindsight-docker、honcho-docker）は何も変えずに済むようにするため。
 
-> **下書き（2026-10-30）。横に立てて ollama と比べ、長さの上限を 8192 に上げたところまで。使う側はまだ向け替えていない。**いま使う側に bge-m3 を出しているのは [ollama-docker](https://github.com/takano32/ollama-docker) の ollama。
+> **下書き（2026-10-30）。横に立てて ollama と比べ、長さの上限を 8192 に上げたところまで。速さが ollama より遅く出たので、使う側はまだ向け替えていない（下の「速さ：ollama より遅く出た（再計測が要る）」）。**いま使う側に bge-m3 を出しているのは [ollama-docker](https://github.com/takano32/ollama-docker) の ollama。
 > 切り替えの手順は下の「ollama からの切り替え（まだやっていない）」。
 
 | 項目 | 値 |
@@ -239,4 +239,44 @@ HTTP 500 を返すので、`-c`／`-b`／`-ub` を揃えて 8192 にした。
 - `-np 1` なので、長い入力を処理している間（8192 トークンで十数分）はほかの要求が待たされる。Hindsight の引き出し（recall）も止まる。
 - 使う側のタイムアウトのほうが先に来うる。Hindsight の OpenAI 互換の埋め込みはタイムアウト 60 秒（コンテナ内の `hindsight_api/engine/embeddings.py`）。
   Honcho は自分で 8192 トークン（`EMBEDDING.MAX_INPUT_TOKENS`、tiktoken で数える）に切ってから送るが、bge-m3 のトークナイザーでは数が違うので、8192 を超えて 500 になることがありうる（確かめていない）。
+
+## 速さ：ollama より遅く出た（再計測が要る）
+
+**takano32 の判断で、切り替えは見送った**（2026-10-30「落ち着いたら再計測したいね」）。使う側（Hindsight、Honcho）はまだ ollama を見ている。llama-embed は動かしたまま置いてある。
+
+同じ文を ollama（127.0.0.1:11434）と llama-embed（127.0.0.1:8081、上限 8192 の設定）に交互に投げた（どちらも1回空打ちしてから、各5回）。
+
+| 入力 | トークン | ollama 中央値（最大） | llama-embed 中央値（最大） |
+|---|---|---|---|
+| 短文1件 | 9 | 1.381 秒（5.157） | 0.448 秒（0.511） |
+| 約500トークン | 446 | 7.930 秒（8.111） | 11.308 秒（11.544） |
+| 約2000トークン | 1780 | （途中で止めた） | （途中で止めた） |
+| 16件バッチ | | （途中で止めた） | （途中で止めた） |
+
+参考：`compare-embeddings.py` のバッチ（16件、長文3本を含む）は旧 151.82 秒、新 355.52 秒。
+
+**負荷**：測っている間、箱（2 コア）の load average は 5.5〜8.1。ほかに headless chromium（ps の %CPU 60〜70）、`work_builder.py`、`wp` などが動いていて、CPU を取り合っていた。
+ollama 側の同じ文の時間も 7.9 秒から 14.7 秒まで揺れた。**この数は落ち着いたときに測り直す**。
+
+**原因の切り分け（途中まで）**。ollama の子の llama-server と比べた：
+
+| | ollama 0.40.5 の子 | llama-embed |
+|---|---|---|
+| llama.cpp | `0.7.0-dev (build 1, commit 620d2225c)` | `server-b12004`（commit 3c809f443） |
+| 引数 | `-c 4096 -np 1 -b 2048 -ub 2048 --flash-attn auto --embedding` | `-c 8192 -np 1 -b 8192 -ub 8192 --flash-attn auto --embedding` |
+| スレッド | `n_threads = 2 (n_threads_batch = 2)` | 同じ |
+| system_info | `NEON ARM_FMA FP16_VA DOTPROD LLAMAFILE REPACK` | 同じものに **`OPENMP = 1`** が加わる |
+| Flash Attention | enabled | enabled |
+
+横に試験用のコンテナ（`llama-test`、127.0.0.1:8091）を1つずつ立て、ollama と交互に各3回投げた（比は「変種の中央値÷ollama の中央値」）。
+
+| 変種 | 446 トークン | 1780 トークン |
+|---|---|---|
+| D：前の引数（`-c 4096 -b 2048 -ub 2048`） | 17.64 秒 vs 7.98 秒（比 2.21） | 68.28 秒 vs 52.05 秒（比 1.31） |
+| E：いまの引数＋`OMP_WAIT_POLICY=PASSIVE` | 23.59 秒 vs 14.74 秒（比 1.60） | 64.53 秒 vs 36.08 秒（比 1.79） |
+
+- 前の引数（D）でも遅いので、**`-b`／`-ub` を上げたことが原因ではなさそう**。スレッド数も同じ。
+- 違いとして残るのは llama.cpp の版と、**OpenMP のスレッドプール**（ollama の子は OpenMP なし）。CPU を取り合う箱では OpenMP の待ち方が効きうる。`OMP_WAIT_POLICY=PASSIVE`（E）では縮まらなかった。
+- まだ試していない：いまの引数そのまま（A）を同じ時間帯に、`-t 1`、`--flash-attn off`、OpenMP なしの版（自分でビルドするか、ollama と同じ llama.cpp の版のイメージ）。
+- 箱が混んでいて、ollama 側の時間も同じ文で倍近く揺れた。比も揺れるので、**落ち着いた時間帯に、ほかの負荷が無いのを確かめてから測り直す**。遅いままなら切り替えない。
 
