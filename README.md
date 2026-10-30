@@ -4,8 +4,8 @@
 実装は [llama.cpp](https://github.com/ggml-org/llama.cpp) 公式のサーバーイメージ（`ghcr.io/ggml-org/llama.cpp:server-b12004`、arm64 あり）だが、
 **名前には実装名を出さない**（下の「名前の付け方」）。将来ほかの実装に替えても、使う側（hindsight-docker、honcho-docker）は何も変えずに済むようにするため。
 
-> **下書き（2026-10-30）。横に立てて ollama と比べ、長さの上限を 8192 に上げたところまで。速さが ollama より遅く出たので、使う側はまだ向け替えていない（下の「速さ：ollama より遅く出た（再計測が要る）」）。**いま使う側に bge-m3 を出しているのは [ollama-docker](https://github.com/takano32/ollama-docker) の ollama。
-> 切り替えの手順は下の「ollama からの切り替え（まだやっていない）」。
+> **2026-10-30 20:30 JST に使う側（hindsight-docker、honcho-docker）をこちらへ切り替えた**（takano32「切り替えだよ、こりゃ」。静かなときの再計測で、短文は互角、短文16件のバッチはこちらが速く、長文1本は 1.4〜2.3 倍遅かった）。
+> [ollama-docker](https://github.com/takano32/ollama-docker) の ollama と ollama-mcp は `docker compose stop` で止めただけで、イメージ、ボリューム、network `ollama` は残してある（戻し方は下）。
 
 | 項目 | 値 |
 |---|---|
@@ -92,7 +92,7 @@ docker run --rm --network none -v ollama_models:/src:ro -v llama_models:/dst \
 いまは入れていない（用途が埋め込みだけ）。足すときは同じ compose にサービス `llm`（container `llama-llm`）、`mcp`（`llama-mcp`）として並べ、
 ホストのポートは 8082、8083 と続ける。口が1モデル1本に分かれる問題（上）は、そのときに1つの口へまとめる手立て（実装側の複数モデル機能や前段の振り分け）を試してから決める。
 
-## ollama からの切り替え（まだやっていない）
+## ollama からの切り替え（2026-10-30 に済ませた）
 
 前提：いまは hindsight-docker と honcho-docker が external network `ollama` 上の `http://ollama:11434/v1` で bge-m3 を引いている（2026-10-30 に各リポの実ファイルで確かめた行番号を下に書く。触る前に読み直すこと）。
 順番は「横に立てる → ベクトルの一致を確かめる → 使う側を1つずつ向け替える → ollama を止める」。ollama のイメージとボリュームは消さない。
@@ -174,6 +174,10 @@ cd ~/opt/llama-docker && docker compose stop     # 重み（llama_models）は�
 ```
 
 ollama と llama-embed はポートもホスト名も違うので、戻す途中で両方が動いていても衝突しない。
+
+2026-10-30 に切り替えたときの各リポのコミット（戻すときに revert するもの）：hindsight-docker は 3eb8472（compose）と 5533545（README）、
+honcho-docker は b9b467a（compose。1入力の上限 `EMBEDDING_MAX_INPUT_TOKENS=7000` もここ）、f298f30（.env.example）、b9e2758（README）。
+honcho-docker の `.env` 24行目は手で `HONCHO_EMBEDDING_BASE_URL=http://ollama:11434/v1` に戻す。hindsight-docker の `.env` は変えていない（compose の既定で向けている）。
 
 ## 2026-10-30 に横に立てて測ったこと
 
