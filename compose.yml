@@ -68,14 +68,16 @@ services:
       - --no-webui
       - --offline
       - --embedding
+      # 長さの上限は bge-m3 の最大入力 8192 トークン（BAAI/bge-m3 のモデルカード、GGUF の bert.context_length=8192）。
+      # llama-server は埋め込みの入力を切り詰めず、1回で処理できる長さ（-ub）を超えると HTTP 500 を返すので、-c／-b／-ub を揃えて 8192 にする（README）
       - -c
-      - "4096"
+      - "8192"
       - -np
       - "1"
       - -b
-      - "2048"
+      - "8192"
       - -ub
-      - "2048"
+      - "8192"
       - --flash-attn
       - auto
     healthcheck:
