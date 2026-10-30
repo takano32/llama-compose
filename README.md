@@ -85,7 +85,7 @@ docker run --rm --network none -v ollama_models:/src:ro -v llama_models:/dst \
 - **口が2つになる問題**：いまの用途は埋め込みだけ（ollama に載っているのは `bge-m3:latest` だけ）なので、1本で足りる。LLM を足すときにこの問題がまた出る（下の「将来」）。
 - **尺度の問題**：GGUF を ollama と同じファイル（同じ sha256）にし、引数も ollama 0.40.5 が bge-m3 に立てていた子プロセスの起動に合わせた。
   ollama-docker の a040974（2026-10-30、すでに revert 済み）で同じ組み合わせを試したときは、同じ10文のコサインが旧 ollama と10本とも 1.000000 で一致した。
-  ただしその構成は消したので、切り替えの前にもう一度測る（下の手順の 2）。
+  その構成は消したので、2026-10-30 にこのリポで測り直し、2048 トークン以下では15本とも 1.000000、異なる文どうしの分布も旧新で同じだった（下の「2026-10-30 に横に立てて測ったこと」）。
 
 ## 将来、小型 LLM や MCP の橋渡しを足すとき
 
@@ -106,25 +106,15 @@ docker compose ps                                  # llama-embed が healthy、f
 
 ### 2. ベクトルの一致を確かめる
 
-同じ文を ollama（127.0.0.1:11434）とこちら（127.0.0.1:8081）に通し、同じ文どうしのコサインを見る。重みは同じファイルなので 1.000000 になるはず。
-0.9999 を割ったら切り替えない（2026-10-16 の llama-cpp-docker では尺度が一律 0.1 ずれた）。
+同じ文を ollama（127.0.0.1:11434）とこちら（127.0.0.1:8081）に通し、同じ文どうしのコサイン、次元、ノルム、異なる文どうしの分布、バッチを見る。
+重みは同じファイルなので 1.000000 になるはず。0.9999 を割ったら切り替えない（2026-10-16 の llama-cpp-docker では尺度が一律 0.1 ずれた）。
 
 ```sh
-python3 - <<'PY'
-import json, math, urllib.request
-texts = ["鎌倉に行くのはいつ？", "来週の火曜日に鎌倉へ出かける予定。", "埋め込みサーバーを入れ替える",
-         "PostgreSQL の vacuum が遅い", "今日の昼はカレーにした", "猫が窓から外を見ている", "明日は雨らしい",
-         "The quick brown fox jumps over the lazy dog.", "Embedding servers return float vectors.", "あ"]
-def emb(port):
-    req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/embeddings",
-        data=json.dumps({"model": "bge-m3", "input": texts}).encode(), headers={"Content-Type": "application/json"})
-    return [d["embedding"] for d in sorted(json.load(urllib.request.urlopen(req))["data"], key=lambda d: d["index"])]
-a, b = emb(11434), emb(8081)
-for t, x, y in zip(texts, a, b):
-    c = sum(p*q for p, q in zip(x, y)) / math.sqrt(sum(p*p for p in x) * sum(q*q for q in y))
-    print(f"{c:.6f} dim={len(x)}/{len(y)} {t}")
-PY
+python3 scripts/compare-embeddings.py      # 2 コアの箱では数分〜10分ほど
 ```
+
+2026-10-30 の結果は下の「2026-10-30 に横に立てて測ったこと」。2048 トークン以下は一致、**2048 トークンを超える入力は新だけ HTTP 500** になる
+（ollama は切り詰めて返す）。切り替えの前に、この違いの扱いを決める。
 
 ### 3. Hindsight を向け替える（~/opt/hindsight-docker）
 
