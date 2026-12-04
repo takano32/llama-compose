@@ -150,7 +150,7 @@ docker compose exec hindsight python3 -c "import json,urllib.request as u;r=u.Re
 変えないもの：`.env` 25、28行目（`HONCHO_EMBEDDING_MODEL=bge-m3`、`HONCHO_EMBEDDING_DIMENSIONS=1024`）。次元が同じなので DB の列（configure_embeddings）は流し直さない。
 
 ```sh
-cd ~/opt/honcho-compose && docker compose up -d api deriver   # イメージは作り直さない（honcho-local:dev のまま）
+cd ~/opt/honcho-compose && docker compose up -d api deriver   # イメージは作り直さない（honcho-compose:dev のまま）
 ```
 
 api と deriver の中から `http://llama-embed:8080/v1/embeddings` が 1024 次元で返るのを、手順 3 と同じ一行で確かめる。
