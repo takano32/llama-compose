@@ -48,7 +48,7 @@ services:
       - "127.0.0.1:${LLAMA_EMBED_PORT:-8081}:8080"   # ホストからの試験用。ollama（11434）と同時に立てても取り合わない
     networks:
       default:
-        aliases: [llama-embed]   # 使う側（hindsight-docker、honcho-docker）が見るホスト名。container_name と同じだが、明示しておく
+        aliases: [llama-embed]   # 使う側（hindsight-compose、honcho-compose）が見るホスト名。container_name と同じだが、明示しておく
     environment:
       PROC_NAME: ${LLAMA_EMBED_PROC_NAME:-bge-m3-embed}
     volumes:

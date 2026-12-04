@@ -1,10 +1,10 @@
-# llama-docker
+# llama-compose
 
 箱に1台の共有の埋め込みサーバー。いまの中身は埋め込みモデル `bge-m3`（1024次元）を1本だけで、OpenAI 互換の `/v1/embeddings` を出す。
 実装は [llama.cpp](https://github.com/ggml-org/llama.cpp) 公式のサーバーイメージ（`ghcr.io/ggml-org/llama.cpp:server-b12004`、arm64 あり）だが、
-**名前には実装名を出さない**（下の「名前の付け方」）。将来ほかの実装に替えても、使う側（hindsight-docker、honcho-docker）は何も変えずに済むようにするため。
+**名前には実装名を出さない**（下の「名前の付け方」）。将来ほかの実装に替えても、使う側（hindsight-compose、honcho-compose）は何も変えずに済むようにするため。
 
-> **2026-10-30 20:30 JST に使う側（hindsight-docker、honcho-docker）をこちらへ切り替えた**（takano32「切り替えだよ、こりゃ」。静かなときの再計測で、短文は互角、短文16件のバッチはこちらが速く、長文1本は 1.4〜2.3 倍遅かった）。
+> **2026-10-30 20:30 JST に使う側（hindsight-compose、honcho-compose）をこちらへ切り替えた**（takano32「切り替えだよ、こりゃ」。静かなときの再計測で、短文は互角、短文16件のバッチはこちらが速く、長文1本は 1.4〜2.3 倍遅かった）。
 > [ollama-docker](https://github.com/takano32/ollama-docker) の ollama と ollama-mcp は `docker compose stop` で止めただけで、イメージ、ボリューム、network `ollama` は残してある（戻し方は下）。
 
 | 項目 | 値 |
@@ -23,7 +23,7 @@
 ## 使い方
 
 ```sh
-cd ~/opt/llama-docker
+cd ~/opt/llama-compose
 cp .env.example .env               # 既定のままでよければ省いてもよい（鍵は要らない）
 docker compose up -d               # 初回は fetch が重み 1.16GB を落として sha256 を確かめてから embed が上がる
 docker compose logs fetch          # 2回目以降は "ok: /models/bge-m3-f16.gguf" で何もせず終わる
@@ -41,7 +41,7 @@ docker compose down                # -v を付けなければ重み（llama_mode
 
 | 名前 | 値 | 理由 |
 |---|---|---|
-| ディレクトリ／リポ | `llama-docker` | takano32 指定。~/opt の `<名前>-docker` の並び |
+| ディレクトリ／リポ | `llama-compose` | takano32 指定。~/opt の `<名前>-compose` の並び |
 | compose のプロジェクト | `llama` | ボリューム名の接頭辞になる（`llama_models`） |
 | network | `llama` | 使う側が `external: true` で参照する固定名。実装を替えても変えない |
 | サービス | `embed` | 用途。将来 `llm`、`mcp` を並べても読める |
@@ -94,13 +94,13 @@ docker run --rm --network none -v ollama_models:/src:ro -v llama_models:/dst \
 
 ## ollama からの切り替え（2026-10-30 に済ませた）
 
-前提：いまは hindsight-docker と honcho-docker が external network `ollama` 上の `http://ollama:11434/v1` で bge-m3 を引いている（2026-10-30 に各リポの実ファイルで確かめた行番号を下に書く。触る前に読み直すこと）。
+前提：いまは hindsight-compose と honcho-compose が external network `ollama` 上の `http://ollama:11434/v1` で bge-m3 を引いている（2026-10-30 に各リポの実ファイルで確かめた行番号を下に書く。触る前に読み直すこと）。
 順番は「横に立てる → ベクトルの一致を確かめる → 使う側を1つずつ向け替える → ollama を止める」。ollama のイメージとボリュームは消さない。
 
 ### 1. 横に立てる
 
 ```sh
-cd ~/opt/llama-docker && docker compose up -d     # network llama とボリューム llama_models ができる。ollama（11434）とは取り合わない
+cd ~/opt/llama-compose && docker compose up -d     # network llama とボリューム llama_models ができる。ollama（11434）とは取り合わない
 docker compose ps                                  # llama-embed が healthy、fetch が Exited (0)
 ```
 
@@ -116,28 +116,28 @@ python3 scripts/compare-embeddings.py      # 2 コアの箱では数分〜10分�
 2026-10-30 の結果は下の「2026-10-30 に横に立てて測ったこと」。2048 トークン以下は一致、**2048 トークンを超える入力は新だけ HTTP 500** になる
 （ollama は切り詰めて返す）。切り替えの前に、この違いの扱いを決める。
 
-### 3. Hindsight を向け替える（~/opt/hindsight-docker）
+### 3. Hindsight を向け替える（~/opt/hindsight-compose）
 
 | ファイル | 行（2026-10-30） | いま | 変えたあと |
 |---|---|---|---|
 | `.env` | 追記 | （無い。compose.yml 50行目の既定 `http://ollama:11434/v1` が効いている） | `HINDSIGHT_API_EMBEDDINGS_OPENAI_BASE_URL=http://llama-embed:8080/v1` |
 | `compose.yml` | 84 | `services.hindsight.networks` の `- ollama` | `- llama` |
-| `compose.yml` | 91〜93 | `networks:` の `ollama:` ／ `external: true`（91 はコメント） | `llama:` ／ `external: true`、コメントも llama-docker に |
+| `compose.yml` | 91〜93 | `networks:` の `ollama:` ／ `external: true`（91 はコメント） | `llama:` ／ `external: true`、コメントも llama-compose に |
 | `compose.yml` | 48〜50（任意） | 埋め込みの既定 URL とコメントが ollama | 既定を `http://llama-embed:8080/v1` にすれば `.env` の追記は要らない |
 | `compose.yml` | 22〜23（任意） | LLM の既定 URL が `http://ollama:11434/v1` | いまは `.env` 28行目（opencode-go）が上書きしているので効いていない。ollama を消すなら既定も直すか消す |
-| `README.md` | 9、27〜32 | 「ollama-docker が up していること」 | llama-docker に |
+| `README.md` | 9、27〜32 | 「ollama-docker が up していること」 | llama-compose に |
 
 変えないもの：`.env` 26〜27行目（`HINDSIGHT_API_EMBEDDINGS_PROVIDER=openai`、`HINDSIGHT_API_EMBEDDINGS_OPENAI_MODEL=bge-m3`）、
 `HINDSIGHT_API_SEMANTIC_MIN_SIMILARITY`（compose.yml 63行目、既定 0.3。手順 2 でベクトルが一致していればそのままでよい）。
 
 ```sh
-cd ~/opt/hindsight-docker && docker compose up -d   # network が変わるので hindsight が作り直される
+cd ~/opt/hindsight-compose && docker compose up -d   # network が変わるので hindsight が作り直される
 docker compose exec hindsight python3 -c "import json,urllib.request as u;r=u.Request('http://llama-embed:8080/v1/embeddings',json.dumps({'model':'bge-m3','input':'テスト'}).encode(),{'Content-Type':'application/json'});print(len(json.load(u.urlopen(r))['data'][0]['embedding']))"   # 1024
 ```
 
 止まっていた間に失敗した取り込みがあれば `retry-failed.py` で流し直す。
 
-### 4. Honcho を向け替える（~/opt/honcho-docker）
+### 4. Honcho を向け替える（~/opt/honcho-compose）
 
 | ファイル | 行（2026-10-30） | いま | 変えたあと |
 |---|---|---|---|
@@ -145,12 +145,12 @@ docker compose exec hindsight python3 -c "import json,urllib.request as u;r=u.Re
 | `.env.example` | 24〜25 | コメントと同じ URL が ollama | 同じく llama-embed に |
 | `compose.yml` | 102（api）、119（deriver） | `networks` の `- ollama` | `- llama` |
 | `compose.yml` | 126〜128 | `networks:` の `ollama:` ／ `external: true`（126 はコメント） | `llama:` ／ `external: true` |
-| `README.md` | 8 | 「ollama-docker の共有 ollama の bge-m3」 | llama-docker に |
+| `README.md` | 8 | 「ollama-docker の共有 ollama の bge-m3」 | llama-compose に |
 
 変えないもの：`.env` 25、28行目（`HONCHO_EMBEDDING_MODEL=bge-m3`、`HONCHO_EMBEDDING_DIMENSIONS=1024`）。次元が同じなので DB の列（configure_embeddings）は流し直さない。
 
 ```sh
-cd ~/opt/honcho-docker && docker compose up -d api deriver   # イメージは作り直さない（honcho-local:dev のまま）
+cd ~/opt/honcho-compose && docker compose up -d api deriver   # イメージは作り直さない（honcho-local:dev のまま）
 ```
 
 api と deriver の中から `http://llama-embed:8080/v1/embeddings` が 1024 次元で返るのを、手順 3 と同じ一行で確かめる。
@@ -167,21 +167,21 @@ cd ~/opt/ollama-docker && docker compose stop    # ollama と ollama-mcp。イ�
 
 ```sh
 cd ~/opt/ollama-docker && docker compose up -d   # ollama と ollama-mcp
-# hindsight-docker と honcho-docker の変更を戻す（コミットしていれば git revert、.env は手で元の行に）
-cd ~/opt/hindsight-docker && docker compose up -d
-cd ~/opt/honcho-docker && docker compose up -d api deriver
-cd ~/opt/llama-docker && docker compose stop     # 重み（llama_models）は残る
+# hindsight-compose と honcho-compose の変更を戻す（コミットしていれば git revert、.env は手で元の行に）
+cd ~/opt/hindsight-compose && docker compose up -d
+cd ~/opt/honcho-compose && docker compose up -d api deriver
+cd ~/opt/llama-compose && docker compose stop     # 重み（llama_models）は残る
 ```
 
 ollama と llama-embed はポートもホスト名も違うので、戻す途中で両方が動いていても衝突しない。
 
-2026-10-30 に切り替えたときの各リポのコミット（戻すときに revert するもの）：hindsight-docker は 3eb8472（compose）と 5533545（README）、
-honcho-docker は b9b467a（compose。1入力の上限 `EMBEDDING_MAX_INPUT_TOKENS=7000` もここ）、f298f30（.env.example）、b9e2758（README）。
-honcho-docker の `.env` 24行目は手で `HONCHO_EMBEDDING_BASE_URL=http://ollama:11434/v1` に戻す。hindsight-docker の `.env` は変えていない（compose の既定で向けている）。
+2026-10-30 に切り替えたときの各リポのコミット（戻すときに revert するもの）：hindsight-compose は 3eb8472（compose）と 5533545（README）、
+honcho-compose は b9b467a（compose。1入力の上限 `EMBEDDING_MAX_INPUT_TOKENS=7000` もここ）、f298f30（.env.example）、b9e2758（README）。
+honcho-compose の `.env` 24行目は手で `HONCHO_EMBEDDING_BASE_URL=http://ollama:11434/v1` に戻す。hindsight-compose の `.env` は変えていない（compose の既定で向けている）。
 
 ## 2026-10-30 に横に立てて測ったこと
 
-ollama（ollama-docker、`ollama/ollama:0.40.5`）を動かしたまま、`docker compose up -d` で横に立てて測った。使う側（hindsight-docker、honcho-docker）には触っていない。
+ollama（ollama-docker、`ollama/ollama:0.40.5`）を動かしたまま、`docker compose up -d` で横に立てて測った。使う側（hindsight-compose、honcho-compose）には触っていない。
 
 **起動**
 
